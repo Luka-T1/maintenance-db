@@ -1,0 +1,38 @@
+# One command: docker compose up --build
+# Starts PostgreSQL with schema.sql applied, then a one-shot container seeds synthetic data.
+# Connect afterwards:  psql postgresql://maint:maint@localhost:5432/maintenance
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-maint}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-maint}
+      POSTGRES_DB: ${POSTGRES_DB:-maintenance}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./queries:/queries:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  seed:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-maint}:${POSTGRES_PASSWORD:-maint}@db:5432/${POSTGRES_DB:-maintenance}
+      SEED_RANDOM: ${SEED_RANDOM:-42}
+      SEED_PLANTS: ${SEED_PLANTS:-3}
+      SEED_MACHINES_PER_PLANT: ${SEED_MACHINES_PER_PLANT:-8}
+      SEED_DAYS: ${SEED_DAYS:-180}
+      SEED_START: ${SEED_START:-2025-01-01}
+    restart: "no"
+
+volumes:
+  pgdata:
