@@ -77,7 +77,13 @@ def insert_id(cur: psycopg.Cursor, table: str, pk: str, cols: dict) -> int:
     return cur.fetchone()[0]
 
 
-def _simulate_events(rng: random.Random, machine_mtbf: float, start: datetime, end: datetime):
+def _simulate_events(
+    rng: random.Random,
+    machine_mtbf: float,
+    start: datetime,
+    end: datetime,
+    force_open: bool = False,
+):
     """Renewal process of faults for one machine; yields events (may extend past `end`)."""
     weights = [c.weight for c in CAUSES]
     t = start + timedelta(days=rng.uniform(8, machine_mtbf * 0.9))
@@ -102,10 +108,30 @@ def _simulate_events(rng: random.Random, machine_mtbf: float, start: datetime, e
         )
         events.append(ev)
         t = resolved + timedelta(days=rng.expovariate(1.0 / machine_mtbf))
+    if force_open:
+        # Guarantee a repair still in progress at the data cut-off (for backlog analytics).
+        events = [e for e in events if e.detected_at < end - timedelta(days=4)]
+        cause = rng.choices(CAUSES, weights)[0]
+        detected = end - timedelta(hours=rng.uniform(2, 20))
+        lead = rng.uniform(*cause.lead_days)
+        events.append(
+            FaultEvent(
+                cause=cause,
+                position=cause.position,
+                ramp_start=detected - timedelta(days=lead),
+                detected_at=detected,
+                resolved_at=None,
+                severity=rng.choice([2, 3, 4]),
+                k=rng.uniform(2.5, 4.0),
+                scale=rng.uniform(0.9, 1.3),
+            )
+        )
     return events
 
 
-def _sensor_series(rng, sensor_offset, type_code, events, position, ts_start, n, step, downtimes):
+def _sensor_series(
+    rng, sensor_offset, type_code, events, position, ts_start, n, step, downtimes, outages
+):
     """Yield (timestamp, value, quality) rows for one sensor."""
     span = SPAN[type_code]
     base = MID[type_code] + sensor_offset * span
@@ -120,7 +146,7 @@ def _sensor_series(rng, sensor_offset, type_code, events, position, ts_start, n,
                 effects.append((ev, frac * span * ev.scale))
     for i in range(n):
         ts = ts_start + i * step
-        if any(a <= ts <= b for a, b in downtimes):
+        if any(a <= ts <= b for a, b in downtimes) or any(a <= ts <= b for a, b in outages):
             continue
         if rng.random() < 0.002:  # random dropout
             continue
@@ -306,7 +332,7 @@ def _seed_machine(
 
     # Fault timeline
     mtbf = rng.uniform(35, 70)
-    events = _simulate_events(rng, mtbf, start, end)
+    events = _simulate_events(rng, mtbf, start, end, force_open=(m_idx % 3 == 0))
     downtimes = [
         (e.detected_at, e.resolved_at or end + timedelta(days=1))
         for e in events
@@ -488,11 +514,17 @@ def _seed_machine(
         ("down" if open_fault else "running", machine_id),
     )
 
+    # Telemetry outages (gateway or cable problems) hit every sensor of the machine at once
+    outages = []
+    for _ in range(rng.randint(2, 4) * max(1, cfg.days // 60)):
+        o_start = start + timedelta(hours=rng.uniform(0, cfg.days * 24))
+        outages.append((o_start, o_start + timedelta(hours=rng.uniform(5, 30))))
+
     # Measurements via COPY
     with cur.copy("COPY measurements (sensor_id, measured_at, value, quality) FROM STDIN") as cp:
         for sid, stype, position, offset in sensors:
             for ts, value, quality in _sensor_series(
-                rng, offset, stype, events, position, start, n_samples, step, downtimes
+                rng, offset, stype, events, position, start, n_samples, step, downtimes, outages
             ):
                 cp.write_row((sid, ts, value, quality))
                 counts["measurements"] += 1
