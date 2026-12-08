@@ -142,3 +142,116 @@ END;
 $$;
 COMMENT ON FUNCTION create_measurement_partitions(date, integer) IS
     'Creates monthly partitions of measurements starting at first_month; skips existing ones. Returns the number created.';
+
+-- ---------------------------------------------------------------------------
+-- 3. Maintenance
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE technicians (
+    technician_id  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    plant_id       integer NOT NULL REFERENCES plants (plant_id),
+    full_name      text NOT NULL,
+    specialty      text NOT NULL CHECK (specialty IN ('mechanical', 'electrical', 'hydraulic', 'controls')),
+    skill_level    smallint NOT NULL CHECK (skill_level BETWEEN 1 AND 5),
+    hired_on       date NOT NULL,
+    active         boolean NOT NULL DEFAULT true
+);
+COMMENT ON TABLE  technicians IS 'Maintenance staff assigned to a plant.';
+COMMENT ON COLUMN technicians.skill_level IS '1 = apprentice, 5 = senior specialist.';
+CREATE INDEX technicians_plant_idx ON technicians (plant_id) WHERE active;
+
+CREATE TABLE fault_causes (
+    cause_id   integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    code       text NOT NULL UNIQUE,
+    name       text NOT NULL,
+    category   text NOT NULL
+               CHECK (category IN ('wear', 'electrical', 'hydraulic', 'lubrication', 'software', 'contamination'))
+);
+COMMENT ON TABLE fault_causes IS 'Controlled vocabulary of root causes, used for Pareto analysis and diagnosis accuracy.';
+
+CREATE TABLE faults (
+    fault_id       integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    machine_id     integer NOT NULL REFERENCES machines (machine_id),
+    component_id   integer REFERENCES components (component_id),
+    root_cause_id  integer REFERENCES fault_causes (cause_id),
+    severity       smallint NOT NULL CHECK (severity BETWEEN 1 AND 4),
+    detected_by    text NOT NULL CHECK (detected_by IN ('sensor', 'self_diagnosis', 'operator')),
+    detected_at    timestamptz NOT NULL,
+    resolved_at    timestamptz,
+    description    text,
+    CHECK (resolved_at IS NULL OR resolved_at >= detected_at)
+);
+COMMENT ON TABLE  faults IS 'A failure or abnormal condition. Time between detected_at and resolved_at is machine downtime.';
+COMMENT ON COLUMN faults.root_cause_id IS 'Confirmed root cause; NULL while the fault is still being investigated.';
+COMMENT ON COLUMN faults.severity IS '1 = minor, 2 = moderate, 3 = major, 4 = critical (line stop).';
+COMMENT ON COLUMN faults.resolved_at IS 'NULL while the fault is open.';
+CREATE INDEX faults_machine_time_idx ON faults (machine_id, detected_at);
+CREATE INDEX faults_component_idx ON faults (component_id);
+CREATE INDEX faults_cause_idx ON faults (root_cause_id);
+CREATE INDEX faults_open_idx ON faults (detected_at) WHERE resolved_at IS NULL;
+
+CREATE TABLE diagnoses (
+    diagnosis_id        integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    fault_id            integer NOT NULL REFERENCES faults (fault_id) ON DELETE CASCADE,
+    technician_id       integer REFERENCES technicians (technician_id),
+    method              text NOT NULL CHECK (method IN ('automated', 'manual')),
+    suspected_cause_id  integer NOT NULL REFERENCES fault_causes (cause_id),
+    confidence          numeric(4, 3) NOT NULL CHECK (confidence BETWEEN 0 AND 1),
+    diagnosed_at        timestamptz NOT NULL,
+    notes               text,
+    CHECK (method = 'automated' OR technician_id IS NOT NULL)
+);
+COMMENT ON TABLE  diagnoses IS 'A hypothesis about the cause of a fault, by the machine itself (automated) or by a technician (manual).';
+COMMENT ON COLUMN diagnoses.confidence IS 'Probability 0-1 that the suspected cause is correct, as stated by the diagnoser.';
+CREATE INDEX diagnoses_fault_idx ON diagnoses (fault_id);
+CREATE INDEX diagnoses_technician_idx ON diagnoses (technician_id) WHERE technician_id IS NOT NULL;
+
+CREATE TABLE work_orders (
+    work_order_id  integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    machine_id     integer NOT NULL REFERENCES machines (machine_id),
+    fault_id       integer REFERENCES faults (fault_id),
+    technician_id  integer REFERENCES technicians (technician_id),
+    wo_type        text NOT NULL CHECK (wo_type IN ('corrective', 'preventive', 'predictive')),
+    priority       smallint NOT NULL DEFAULT 3 CHECK (priority BETWEEN 1 AND 4),
+    status         text NOT NULL DEFAULT 'open'
+                   CHECK (status IN ('open', 'in_progress', 'completed', 'cancelled')),
+    opened_at      timestamptz NOT NULL,
+    started_at     timestamptz,
+    completed_at   timestamptz,
+    labor_hours    numeric(6, 2) CHECK (labor_hours >= 0),
+    description    text,
+    CHECK (wo_type <> 'corrective' OR fault_id IS NOT NULL),
+    CHECK (status <> 'completed' OR completed_at IS NOT NULL),
+    CHECK (started_at IS NULL OR started_at >= opened_at),
+    CHECK (completed_at IS NULL OR completed_at >= COALESCE(started_at, opened_at))
+);
+COMMENT ON TABLE  work_orders IS 'A repair or maintenance job. Corrective orders must reference a fault; preventive/predictive may not.';
+COMMENT ON COLUMN work_orders.priority IS '1 = lowest, 4 = emergency.';
+COMMENT ON COLUMN work_orders.labor_hours IS 'Hands-on technician hours booked against the order.';
+CREATE INDEX work_orders_machine_idx ON work_orders (machine_id, opened_at);
+CREATE INDEX work_orders_fault_idx ON work_orders (fault_id) WHERE fault_id IS NOT NULL;
+CREATE INDEX work_orders_technician_idx ON work_orders (technician_id, opened_at);
+CREATE INDEX work_orders_backlog_idx ON work_orders (priority DESC, opened_at) WHERE status IN ('open', 'in_progress');
+
+CREATE TABLE work_order_parts (
+    work_order_id  integer NOT NULL REFERENCES work_orders (work_order_id) ON DELETE CASCADE,
+    part_id        integer NOT NULL REFERENCES parts (part_id),
+    quantity       integer NOT NULL CHECK (quantity > 0),
+    unit_cost      numeric(12, 2) NOT NULL CHECK (unit_cost >= 0),
+    PRIMARY KEY (work_order_id, part_id)
+);
+COMMENT ON TABLE  work_order_parts IS 'Spare parts consumed by a work order. unit_cost is a snapshot of the price at consumption time.';
+CREATE INDEX work_order_parts_part_idx ON work_order_parts (part_id);
+
+CREATE TABLE inventory (
+    plant_id          integer NOT NULL REFERENCES plants (plant_id),
+    part_id           integer NOT NULL REFERENCES parts (part_id),
+    quantity_on_hand  integer NOT NULL CHECK (quantity_on_hand >= 0),
+    reorder_level     integer NOT NULL CHECK (reorder_level >= 0),
+    reorder_quantity  integer NOT NULL CHECK (reorder_quantity > 0),
+    updated_at        timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (plant_id, part_id)
+);
+COMMENT ON TABLE  inventory IS 'Spare-part stock per plant store. A row below reorder_level triggers procurement.';
+COMMENT ON COLUMN inventory.reorder_level IS 'Reorder point: quantity_on_hand at or below this value should trigger a purchase.';
+CREATE INDEX inventory_part_idx ON inventory (part_id);
