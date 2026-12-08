@@ -1,0 +1,122 @@
+erDiagram
+    PLANTS ||--o{ MACHINES : hosts
+    PLANTS ||--o{ TECHNICIANS : employs
+    PLANTS ||--o{ INVENTORY : stocks
+    PARTS ||--o{ INVENTORY : "stocked as"
+    MACHINES ||--o{ COMPONENTS : "is built from"
+    PARTS ||--o{ COMPONENTS : "defines"
+    MACHINES ||--o{ SENSORS : carries
+    COMPONENTS |o--o{ SENSORS : monitors
+    SENSOR_TYPES ||--o{ SENSORS : classifies
+    SENSORS ||--o{ MEASUREMENTS : "records (monthly partitions)"
+    MACHINES ||--o{ FAULTS : suffers
+    COMPONENTS |o--o{ FAULTS : "affected by"
+    FAULT_CAUSES |o--o{ FAULTS : "confirmed root cause"
+    FAULTS ||--o{ DIAGNOSES : "is diagnosed by"
+    FAULT_CAUSES ||--o{ DIAGNOSES : "suspected cause"
+    TECHNICIANS |o--o{ DIAGNOSES : makes
+    FAULTS |o--o{ WORK_ORDERS : "is repaired by"
+    MACHINES ||--o{ WORK_ORDERS : "is serviced by"
+    TECHNICIANS |o--o{ WORK_ORDERS : "is assigned"
+    WORK_ORDERS ||--o{ WORK_ORDER_PARTS : consumes
+    PARTS ||--o{ WORK_ORDER_PARTS : "is used in"
+
+    PLANTS {
+        int plant_id PK
+        text code UK
+        text name
+        char2 country
+    }
+    MACHINES {
+        int machine_id PK
+        int plant_id FK
+        text serial_no UK
+        text model
+        text status
+        bool self_healing
+    }
+    PARTS {
+        int part_id PK
+        text part_number UK
+        text category
+        numeric unit_cost
+        int lead_time_days
+    }
+    COMPONENTS {
+        int component_id PK
+        int machine_id FK
+        int part_id FK
+        text position
+        timestamptz installed_at
+        timestamptz removed_at
+        int expected_life_hours
+    }
+    SENSOR_TYPES {
+        int sensor_type_id PK
+        text code UK
+        text unit
+        float nominal_min
+        float nominal_max
+    }
+    SENSORS {
+        int sensor_id PK
+        int machine_id FK
+        int component_id FK
+        int sensor_type_id FK
+        int sampling_interval_s
+    }
+    MEASUREMENTS {
+        int sensor_id PK
+        timestamptz measured_at PK
+        float value
+        smallint quality
+    }
+    TECHNICIANS {
+        int technician_id PK
+        int plant_id FK
+        text specialty
+        smallint skill_level
+    }
+    FAULT_CAUSES {
+        int cause_id PK
+        text code UK
+        text category
+    }
+    FAULTS {
+        int fault_id PK
+        int machine_id FK
+        int component_id FK
+        int root_cause_id FK
+        smallint severity
+        timestamptz detected_at
+        timestamptz resolved_at
+    }
+    DIAGNOSES {
+        int diagnosis_id PK
+        int fault_id FK
+        int technician_id FK
+        int suspected_cause_id FK
+        text method
+        numeric confidence
+    }
+    WORK_ORDERS {
+        int work_order_id PK
+        int machine_id FK
+        int fault_id FK
+        int technician_id FK
+        text wo_type
+        text status
+        numeric labor_hours
+    }
+    WORK_ORDER_PARTS {
+        int work_order_id PK
+        int part_id PK
+        int quantity
+        numeric unit_cost
+    }
+    INVENTORY {
+        int plant_id PK
+        int part_id PK
+        int quantity_on_hand
+        int reorder_level
+    }
