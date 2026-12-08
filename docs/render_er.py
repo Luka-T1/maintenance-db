@@ -58,7 +58,9 @@ def main():
         ca, cb = center(a), center(b)
         x1, y1 = edge(a, *cb)
         x2, y2 = edge(b, *ca)
-        out.append(f'<line x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" stroke="#7a8699"/>')
+        out.append(
+            f'<line x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" stroke="#7a8699"/>'
+        )
         out.append(f'<circle cx="{x2:.0f}" cy="{y2:.0f}" r="3.5" fill="#7a8699"/>')
         out.append(
             f'<text x="{(x1 + x2) / 2:.0f}" y="{(y1 + y2) / 2 - 3:.0f}" font-size="9" fill="#556" '
@@ -67,7 +69,9 @@ def main():
     for n, attrs in ents.items():
         x, y = pos[n]
         h = heights[n]
-        out.append(f'<rect x="{x}" y="{y}" width="{W}" height="{h}" rx="5" fill="#f7f9fc" stroke="#33445c"/>')
+        out.append(
+            f'<rect x="{x}" y="{y}" width="{W}" height="{h}" rx="5" fill="#f7f9fc" stroke="#33445c"/>'
+        )
         out.append(f'<rect x="{x}" y="{y}" width="{W}" height="{HEAD}" rx="5" fill="#33445c"/>')
         out.append(
             f'<text x="{x + W / 2}" y="{y + 17}" font-size="12" font-weight="bold" fill="white" '
